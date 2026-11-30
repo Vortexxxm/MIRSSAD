@@ -394,21 +394,31 @@ async function saveData(value) {
   fs.renameSync(temporary, DATA_FILE);
 }
 
-const data = await loadData();
-
+let data = null;
+let initialization = null;
 const PUSH_SUBJECT = process.env.VAPID_SUBJECT || "mailto:family@mirssad.local";
-if (!data.pushKeys?.publicKey || !data.pushKeys?.privateKey) {
-  const keys = webpush.generateVAPIDKeys();
-  data.pushKeys = { publicKey: keys.publicKey, privateKey: keys.privateKey };
-  await saveData(data);
+
+async function initialize() {
+  if (initialization) return initialization;
+  initialization = (async () => {
+    data = await loadData();
+    if (!data.pushKeys?.publicKey || !data.pushKeys?.privateKey) {
+      const keys = webpush.generateVAPIDKeys();
+      data.pushKeys = { publicKey: keys.publicKey, privateKey: keys.privateKey };
+      await saveData(data);
+    }
+    if (!Array.isArray(data.pushSubscriptions)) {
+      data.pushSubscriptions = [];
+      await saveData(data);
+    }
+    webpush.setVapidDetails(PUSH_SUBJECT, data.pushKeys.publicKey, data.pushKeys.privateKey);
+    return data;
+  })();
+  return initialization;
 }
-if (!Array.isArray(data.pushSubscriptions)) {
-  data.pushSubscriptions = [];
-  await saveData(data);
-}
-webpush.setVapidDetails(PUSH_SUBJECT, data.pushKeys.publicKey, data.pushKeys.privateKey);
 
 function pushToFamily(message) {
+  if (!data?.pushSubscriptions) return;
   for (const subscription of data.pushSubscriptions) {
     const lang = subscription.lang === "en" ? "en" : "ar";
     const payload = JSON.stringify({
@@ -872,7 +882,8 @@ export default handler;
 
 export function apiHandler(path) {
   const wrapped = serverlessHttp(app);
-  return (req, res) => {
+  return async (req, res) => {
+    await initialize();
     const queryIndex = req.url ? req.url.indexOf("?") : -1;
     const query = queryIndex >= 0 ? req.url.slice(queryIndex) : "";
     req.url = `${path}${query}`;
@@ -881,12 +892,17 @@ export function apiHandler(path) {
 }
 
 if (!IS_VERCEL) {
-  const server = app.listen(PORT, "0.0.0.0", () => {
-    console.log(`\n  Mirssad family ledger listening on http://localhost:${PORT}\n`);
+  void initialize().then(() => {
+    const server = app.listen(PORT, "0.0.0.0", () => {
+      console.log(`\n  Mirssad family ledger listening on http://localhost:${PORT}\n`);
+    });
+    function shutdown() {
+      server.close(() => process.exit(0));
+    }
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  }).catch((error) => {
+    console.error("Unable to start Mirssad ledger:", error);
+    process.exit(1);
   });
-  function shutdown() {
-    server.close(() => process.exit(0));
-  }
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
 }
