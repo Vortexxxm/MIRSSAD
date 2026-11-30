@@ -48,16 +48,27 @@ async function readRemoteData() {
 }
 
 async function writeRemoteData(value) {
+  const url = githubUrl();
+  const headers = githubHeaders();
   const body = {
     message: `Update family ledger ${new Date().toISOString()}`,
     content: Buffer.from(JSON.stringify(value, null, 2)).toString("base64"),
   };
   if (GITHUB_BRANCH) body.branch = GITHUB_BRANCH;
-  if (remoteSha) body.sha = remoteSha;
-  const response = await fetch(githubUrl(), { method: "PUT", headers: githubHeaders(), body: JSON.stringify(body) });
-  if (!response.ok) throw new Error(`GitHub write failed: ${response.status}`);
-  const payload = await response.json();
-  remoteSha = payload.content?.sha || remoteSha;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (remoteSha) body.sha = remoteSha;
+    const response = await fetch(url, { method: "PUT", headers, body: JSON.stringify(body) });
+    if (response.ok) {
+      const payload = await response.json();
+      remoteSha = payload.content?.sha || remoteSha;
+      return;
+    }
+    if (response.status === 409 && attempt === 0) {
+      await readRemoteData();
+      continue;
+    }
+    throw new Error(`GitHub write failed: ${response.status}`);
+  }
 }
 
 const MEMBERS = [
@@ -399,7 +410,7 @@ function allowedAttempt(ip) {
 }
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true });
+  res.json({ ok: true, storage: REMOTE_ENABLED ? "github" : "file" });
 });
 
 app.get("/api/push/config", (req, res) => {
@@ -729,6 +740,16 @@ app.use((error, _req, res, _next) => {
 
 export const handler = serverlessHttp(app);
 export default handler;
+
+export function apiHandler(path) {
+  const wrapped = serverlessHttp(app);
+  return (req, res) => {
+    const queryIndex = req.url ? req.url.indexOf("?") : -1;
+    const query = queryIndex >= 0 ? req.url.slice(queryIndex) : "";
+    req.url = `${path}${query}`;
+    return wrapped(req, res);
+  };
+}
 
 if (!IS_VERCEL) {
   const server = app.listen(PORT, "0.0.0.0", () => {
