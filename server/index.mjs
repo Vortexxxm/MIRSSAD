@@ -31,6 +31,16 @@ const supabase = SUPABASE_ENABLED
   : null;
 let remoteSha = null;
 
+function withTimeout(promise, milliseconds, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), milliseconds);
+    Promise.resolve(promise).then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error) => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
 function githubHeaders() {
   return {
     Authorization: `Bearer ${GITHUB_TOKEN}`,
@@ -330,7 +340,7 @@ async function writeSupabaseData(value) {
 async function loadData() {
   if (SUPABASE_ENABLED) {
     try {
-      const parsed = await readSupabaseData();
+      const parsed = await withTimeout(readSupabaseData(), 6000, "Supabase read");
       if (parsed && Array.isArray(parsed.transactions) && parsed.sessionSecret) return normalizeData(parsed);
     } catch (error) {
       console.error("Unable to read Supabase ledger:", error.message);
@@ -338,7 +348,7 @@ async function loadData() {
   }
   if (REMOTE_ENABLED) {
     try {
-      const parsed = await readRemoteData();
+      const parsed = await withTimeout(readRemoteData(), 6000, "GitHub read");
       if (parsed && Array.isArray(parsed.transactions) && parsed.sessionSecret) return normalizeData(parsed);
     } catch (error) {
       console.error("Unable to read GitHub ledger:", error.message);
@@ -381,11 +391,11 @@ function normalizeData(parsed) {
 
 async function saveData(value) {
   if (SUPABASE_ENABLED) {
-    await writeSupabaseData(value);
+    await withTimeout(writeSupabaseData(value), 7000, "Supabase write");
     return;
   }
   if (REMOTE_ENABLED) {
-    await writeRemoteData(value);
+    await withTimeout(writeRemoteData(value), 7000, "GitHub write");
     return;
   }
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -401,15 +411,20 @@ const PUSH_SUBJECT = process.env.VAPID_SUBJECT || "mailto:family@mirssad.local";
 async function initialize() {
   if (initialization) return initialization;
   initialization = (async () => {
-    data = await loadData();
+    try {
+      data = await withTimeout(loadData(), 9000, "ledger load");
+    } catch (error) {
+      console.error("Ledger load failed, starting empty:", error.message);
+      data = initialData();
+    }
     if (!data.pushKeys?.publicKey || !data.pushKeys?.privateKey) {
       const keys = webpush.generateVAPIDKeys();
       data.pushKeys = { publicKey: keys.publicKey, privateKey: keys.privateKey };
-      await saveData(data);
+      void saveData(data).catch(() => {});
     }
     if (!Array.isArray(data.pushSubscriptions)) {
       data.pushSubscriptions = [];
-      await saveData(data);
+      void saveData(data).catch(() => {});
     }
     webpush.setVapidDetails(PUSH_SUBJECT, data.pushKeys.publicKey, data.pushKeys.privateKey);
     return data;
@@ -883,7 +898,7 @@ export default handler;
 export function apiHandler(path) {
   const wrapped = serverlessHttp(app);
   return async (req, res) => {
-    await initialize();
+    if (path !== "/api/health") await initialize();
     const queryIndex = req.url ? req.url.indexOf("?") : -1;
     const query = queryIndex >= 0 ? req.url.slice(queryIndex) : "";
     req.url = `${path}${query}`;
