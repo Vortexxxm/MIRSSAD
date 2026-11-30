@@ -1,0 +1,742 @@
+import express from "express";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import webpush from "web-push";
+import serverlessHttp from "serverless-http";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const DATA_DIR = path.join(ROOT, "server", "data");
+const DATA_FILE = path.join(DATA_DIR, "ledger.json");
+const DIST_DIR = path.join(ROOT, "dist");
+
+const PORT = Number(process.env.PORT || 3001);
+const SHARED_PASSWORD = process.env.FAMILY_PASSWORD || "mirssad";
+const COOKIE_NAME = "mirssad_session";
+const SESSION_DAYS = 30;
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN || "";
+const GITHUB_REPO = process.env.GITHUB_REPO || "";
+const GITHUB_DATA_PATH = process.env.GITHUB_DATA_PATH || "server/data/ledger.json";
+const GITHUB_BRANCH = process.env.GITHUB_BRANCH || "";
+const REMOTE_ENABLED = IS_VERCEL && Boolean(GITHUB_TOKEN && GITHUB_REPO);
+let remoteSha = null;
+
+function githubHeaders() {
+  return {
+    Authorization: `Bearer ${GITHUB_TOKEN}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json",
+  };
+}
+
+function githubUrl() {
+  const path = GITHUB_DATA_PATH.split("/").map(encodeURIComponent).join("/");
+  return `https://api.github.com/repos/${GITHUB_REPO}/contents/${path}`;
+}
+
+async function readRemoteData() {
+  const response = await fetch(githubUrl(), { headers: githubHeaders() });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`GitHub read failed: ${response.status}`);
+  const payload = await response.json();
+  remoteSha = payload.sha;
+  return JSON.parse(Buffer.from(payload.content, "base64").toString("utf8"));
+}
+
+async function writeRemoteData(value) {
+  const body = {
+    message: `Update family ledger ${new Date().toISOString()}`,
+    content: Buffer.from(JSON.stringify(value, null, 2)).toString("base64"),
+  };
+  if (GITHUB_BRANCH) body.branch = GITHUB_BRANCH;
+  if (remoteSha) body.sha = remoteSha;
+  const response = await fetch(githubUrl(), { method: "PUT", headers: githubHeaders(), body: JSON.stringify(body) });
+  if (!response.ok) throw new Error(`GitHub write failed: ${response.status}`);
+  const payload = await response.json();
+  remoteSha = payload.content?.sha || remoteSha;
+}
+
+const MEMBERS = [
+  { id: "ahmed", nameAr: "أحمد", nameEn: "Ahmed", tone: "olive" },
+  { id: "youness", nameAr: "يونس", nameEn: "Youness", tone: "terracotta" },
+  { id: "ayoub", nameAr: "أيوب", nameEn: "Ayoub", tone: "sand" },
+  { id: "hamza", nameAr: "حمزة", nameEn: "Hamza", tone: "plum" },
+  { id: "fatiha", nameAr: "فتيحة", nameEn: "Fatiha", tone: "rose" },
+];
+const MEMBER_IDS = new Set(MEMBERS.map((member) => member.id));
+const ADMIN_ID = "youness";
+
+const seedItems = [
+  { memberId: "youness", type: "income", amount: 18500, noteAr: "الراتب الشهري", noteEn: "Monthly salary" },
+  { memberId: "ahmed", type: "expense", amount: 3800, noteAr: "كراء المنزل", noteEn: "House rent" },
+  { memberId: "fatiha", type: "expense", amount: 680, noteAr: "فاتورة الماء والكهرباء", noteEn: "Water and electricity" },
+  { memberId: "fatiha", type: "expense", amount: 1240, noteAr: "تسوق الأسبوع", noteEn: "Weekly groceries" },
+  { memberId: "ayoub", type: "expense", amount: 280, noteAr: "وقود السيارة", noteEn: "Car fuel" },
+  { memberId: "hamza", type: "expense", amount: 540, noteAr: "مستلزمات الدراسة", noteEn: "School supplies" },
+  { memberId: "youness", type: "expense", amount: 160, noteAr: "قهوة الصباح", noteEn: "Morning coffee" },
+  { memberId: "ayoub", type: "income", amount: 2300, noteAr: "عمل حر إضافي", noteEn: "Freelance work" },
+  { memberId: "fatiha", type: "expense", amount: 890, noteAr: "أدوية من الصيدلية", noteEn: "Pharmacy" },
+  { memberId: "ahmed", type: "expense", amount: 420, noteAr: "اشتراك الإنترنت", noteEn: "Internet bill" },
+  { memberId: "fatiha", type: "expense", amount: 1280, noteAr: "أجهزة منزلية", noteEn: "Home appliance" },
+  { memberId: "hamza", type: "expense", amount: 360, noteAr: "خروج عائلي", noteEn: "Family outing" },
+  { memberId: "fatiha", type: "expense", amount: 760, noteAr: "ملابس", noteEn: "Clothing" },
+  { memberId: "ahmed", type: "expense", amount: 410, noteAr: "مستلزمات المنزل", noteEn: "Home supplies" },
+  { memberId: "ahmed", type: "income", amount: 3500, noteAr: "دعم عائلي", noteEn: "Family support" },
+  { memberId: "ayoub", type: "expense", amount: 1200, noteAr: "صيانة المطبخ", noteEn: "Kitchen maintenance" },
+  { memberId: "hamza", type: "expense", amount: 300, noteAr: "هدية عائلية", noteEn: "Family gift" },
+  { memberId: "fatiha", type: "expense", amount: 620, noteAr: "خضر وفواكه", noteEn: "Fruit and vegetables" },
+  { memberId: "youness", type: "expense", amount: 145, noteAr: "عشاء عائلي", noteEn: "Family dinner" },
+  { memberId: "ayoub", type: "expense", amount: 90, noteAr: "مواصلات", noteEn: "Transport" },
+];
+
+const previousSeed = [
+  { memberId: "youness", type: "income", amount: 18500, noteAr: "الراتب الشهري", noteEn: "Monthly salary" },
+  { memberId: "ahmed", type: "expense", amount: 3800, noteAr: "كراء المنزل", noteEn: "House rent" },
+  { memberId: "fatiha", type: "expense", amount: 760, noteAr: "فاتورة الماء والكهرباء", noteEn: "Water and electricity" },
+  { memberId: "fatiha", type: "expense", amount: 1410, noteAr: "تسوق الشهر", noteEn: "Monthly groceries" },
+  { memberId: "ayoub", type: "expense", amount: 310, noteAr: "وقود السيارة", noteEn: "Car fuel" },
+  { memberId: "hamza", type: "expense", amount: 690, noteAr: "كتب ومستلزمات", noteEn: "Books and supplies" },
+  { memberId: "youness", type: "expense", amount: 185, noteAr: "مقاهي", noteEn: "Coffee shops" },
+  { memberId: "fatiha", type: "expense", amount: 1050, noteAr: "صيدلية وطبيب", noteEn: "Pharmacy and doctor" },
+  { memberId: "ahmed", type: "expense", amount: 420, noteAr: "الإنترنت", noteEn: "Internet" },
+  { memberId: "fatiha", type: "expense", amount: 870, noteAr: "ملابس وأحذية", noteEn: "Clothes and shoes" },
+  { memberId: "hamza", type: "expense", amount: 520, noteAr: "مصاريف مدرسية", noteEn: "School fees" },
+  { memberId: "ayoub", type: "income", amount: 1200, noteAr: "مشروع جانبي", noteEn: "Side project" },
+  { memberId: "ahmed", type: "expense", amount: 950, noteAr: "صيانة المنزل", noteEn: "Home maintenance" },
+  { memberId: "fatiha", type: "expense", amount: 640, noteAr: "مشتريات أسبوعية", noteEn: "Weekly shopping" },
+  { memberId: "youness", type: "expense", amount: 220, noteAr: "تنقلات", noteEn: "Commuting" },
+];
+
+const previousDays = [1, 2, 4, 5, 7, 8, 10, 12, 13, 15, 17, 19, 21, 24, 27];
+const currentDayPattern = [1, 2, 3, 5, 6, 8, 9, 11, 13, 15, 17, 18, 19, 22, 24, 26, 28, 29, 30];
+
+const DEFAULT_FUND = { goal: 450000, monthlyTarget: 22000, collectedBase: 0 };
+
+function buildSeedFlow(now) {
+  const items = [];
+  const add = (offset, day, kind, destination, memberId, amount, note, index) => {
+    const date = toDateKey(monthDate(now.getFullYear(), now.getMonth() + offset, day));
+    items.push({
+      id: crypto.randomUUID(),
+      kind,
+      destination,
+      memberId,
+      amount,
+      date,
+      note,
+      createdAt: new Date(now.getFullYear(), now.getMonth() + offset, day, 10 + (index % 5), (index * 9) % 60, 0).toISOString(),
+    });
+  };
+  for (const offset of [-1, 0]) {
+    add(offset, 2, "contribution", "fund", "hamza", 12000, "نصيب العائلة للدار", 0);
+    add(offset, 3, "contribution", "fund", "ayoub", 10000, "نصيب العائلة للدار", 1);
+    add(offset, 5, "contribution", "monthly", "hamza", 6000, "مال الشهر", 2);
+    add(offset, 6, "withdrawal", "monthly", "youness", 2000, "كراء الدار", 3);
+    add(offset, 7, "withdrawal", "monthly", "ahmed", 600, "مصروف شخصي", 4);
+  }
+  return items.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+}
+
+function toDateKey(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function monthDate(year, monthIndex, day) {
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  return new Date(year, monthIndex, Math.min(day, daysInMonth), 12, 0, 0);
+}
+
+function buildSeedTransactions(now) {
+  const items = [];
+  const currentYear = now.getFullYear();
+  const currentMonth = now.getMonth();
+  const dayLimit = Math.max(now.getDate(), 1);
+
+  currentDayPattern.forEach((day, index) => {
+    if (day > dayLimit || !seedItems[index]) return;
+    const createdAt = monthDate(currentYear, currentMonth, day);
+    createdAt.setHours(8 + (index % 9), (index * 7) % 60, 0, 0);
+    items.push({
+      id: crypto.randomUUID(),
+      ...seedItems[index],
+      date: toDateKey(createdAt),
+      createdAt: createdAt.toISOString(),
+    });
+  });
+
+  const previous = new Date(currentYear, currentMonth - 1, 1);
+  previousSeed.forEach((item, index) => {
+    const createdAt = monthDate(previous.getFullYear(), previous.getMonth(), previousDays[index] || 1);
+    createdAt.setHours(9 + (index % 8), (index * 11) % 60, 0, 0);
+    items.push({
+      id: crypto.randomUUID(),
+      ...item,
+      date: toDateKey(createdAt),
+      createdAt: createdAt.toISOString(),
+    });
+  });
+
+  return items.sort((a, b) => {
+    const dateCompare = b.date.localeCompare(a.date);
+    return dateCompare !== 0 ? dateCompare : b.createdAt.localeCompare(a.createdAt);
+  });
+}
+
+function initialData() {
+  return {
+    version: 3,
+    sessionSecret: crypto.randomBytes(32).toString("hex"),
+    transactions: [],
+    fund: { ...DEFAULT_FUND },
+    familyFlow: [],
+  };
+}
+
+async function loadData() {
+  if (REMOTE_ENABLED) {
+    try {
+      const parsed = await readRemoteData();
+      if (parsed && Array.isArray(parsed.transactions) && parsed.sessionSecret) return normalizeData(parsed);
+    } catch (error) {
+      console.error("Unable to read GitHub ledger:", error.message);
+    }
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+    if (!Array.isArray(parsed.transactions) || !parsed.sessionSecret) throw new Error("Invalid ledger");
+    return normalizeData(parsed);
+  } catch {
+    const fresh = initialData();
+    await saveData(fresh);
+    return fresh;
+  }
+}
+
+function normalizeData(parsed) {
+  let changed = false;
+  if (parsed.version !== 3) {
+    parsed.transactions = [];
+    parsed.familyFlow = [];
+    parsed.version = 3;
+    changed = true;
+  }
+  if (!parsed.fund || !Number.isFinite(Number(parsed.fund.goal)) || !Number.isFinite(Number(parsed.fund.monthlyTarget))) {
+    parsed.fund = { ...DEFAULT_FUND };
+    changed = true;
+  }
+  if (!Number.isFinite(Number(parsed.fund.collectedBase))) {
+    parsed.fund.collectedBase = 0;
+    changed = true;
+  }
+  if (!Array.isArray(parsed.familyFlow)) {
+    parsed.familyFlow = [];
+    changed = true;
+  }
+  if (changed) void saveData(parsed);
+  return parsed;
+}
+
+async function saveData(value) {
+  if (REMOTE_ENABLED) {
+    await writeRemoteData(value);
+    return;
+  }
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const temporary = `${DATA_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(value, null, 2), "utf8");
+  fs.renameSync(temporary, DATA_FILE);
+}
+
+const data = await loadData();
+
+const PUSH_SUBJECT = process.env.VAPID_SUBJECT || "mailto:family@mirssad.local";
+if (!data.pushKeys?.publicKey || !data.pushKeys?.privateKey) {
+  const keys = webpush.generateVAPIDKeys();
+  data.pushKeys = { publicKey: keys.publicKey, privateKey: keys.privateKey };
+  await saveData(data);
+}
+if (!Array.isArray(data.pushSubscriptions)) {
+  data.pushSubscriptions = [];
+  await saveData(data);
+}
+webpush.setVapidDetails(PUSH_SUBJECT, data.pushKeys.publicKey, data.pushKeys.privateKey);
+
+function pushToFamily(message) {
+  for (const subscription of data.pushSubscriptions) {
+    const lang = subscription.lang === "en" ? "en" : "ar";
+    const payload = JSON.stringify({
+      title: lang === "ar" ? message.titleAr : message.titleEn,
+      body: lang === "ar" ? message.bodyAr : message.bodyEn,
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: "mirssad-family-update",
+      renotify: true,
+      data: { url: message.url || "/" },
+    });
+    void webpush.sendNotification(
+      { endpoint: subscription.endpoint, keys: subscription.keys },
+      payload,
+    ).catch((error) => {
+      if (error.statusCode === 404 || error.statusCode === 410) {
+        data.pushSubscriptions = data.pushSubscriptions.filter((item) => item.endpoint !== subscription.endpoint);
+        void saveData(data);
+      }
+    });
+  }
+}
+
+const app = express();
+app.disable("x-powered-by");
+app.use(express.json({ limit: "64kb" }));
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "same-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  next();
+});
+
+function parseCookies(header = "") {
+  return Object.fromEntries(
+    header
+      .split(";")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const index = part.indexOf("=");
+        return index === -1 ? [part, ""] : [part.slice(0, index), decodeURIComponent(part.slice(index + 1))];
+      }),
+  );
+}
+
+function encode(value) {
+  return Buffer.from(value).toString("base64url");
+}
+
+function signToken(memberId) {
+  const payload = encode(JSON.stringify({
+    sub: memberId,
+    exp: Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000,
+  }));
+  const signature = crypto.createHmac("sha256", data.sessionSecret).update(payload).digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+function verifyToken(token) {
+  if (!token || typeof token !== "string") return null;
+  const [payload, signature] = token.split(".");
+  if (!payload || !signature) return null;
+  const expected = crypto.createHmac("sha256", data.sessionSecret).update(payload).digest("base64url");
+  const provided = Buffer.from(signature);
+  const wanted = Buffer.from(expected);
+  if (provided.length !== wanted.length || !crypto.timingSafeEqual(provided, wanted)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (!parsed.sub || !MEMBER_IDS.has(parsed.sub) || Number(parsed.exp) < Date.now()) return null;
+    return MEMBERS.find((member) => member.id === parsed.sub) || null;
+  } catch {
+    return null;
+  }
+}
+
+function currentMember(req) {
+  const cookieToken = parseCookies(req.headers.cookie)[COOKIE_NAME];
+  return verifyToken(cookieToken);
+}
+
+function setSessionCookie(req, res, memberId) {
+  const secure = req.secure || req.headers["x-forwarded-proto"] === "https";
+  const cookie = [
+    `${COOKIE_NAME}=${encodeURIComponent(signToken(memberId))}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${SESSION_DAYS * 24 * 60 * 60}`,
+    ...(secure ? ["Secure"] : []),
+  ].join("; ");
+  res.setHeader("Set-Cookie", cookie);
+}
+
+function clearSessionCookie(req, res) {
+  const secure = req.secure || req.headers["x-forwarded-proto"] === "https";
+  res.setHeader(
+    "Set-Cookie",
+    `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? "; Secure" : ""}`,
+  );
+}
+
+const eventClients = new Set();
+
+function broadcast(eventName, payload) {
+  const message = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of eventClients) {
+    try {
+      client.write(message);
+    } catch {
+      eventClients.delete(client);
+    }
+  }
+}
+
+const loginAttempts = new Map();
+function allowedAttempt(ip) {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const entry = loginAttempts.get(ip);
+  if (!entry || now - entry.startedAt > windowMs) {
+    loginAttempts.set(ip, { count: 1, startedAt: now });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= 40;
+}
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.get("/api/push/config", (req, res) => {
+  if (!requireMember(req, res)) return;
+  res.json({ publicKey: data.pushKeys.publicKey, enabled: data.pushSubscriptions.length > 0 });
+});
+
+app.post("/api/push/subscribe", async (req, res) => {
+  const member = requireMember(req, res);
+  if (!member) return;
+  const subscription = req.body?.subscription;
+  if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
+    return res.status(400).json({ error: "INVALID_SUBSCRIPTION" });
+  }
+  const record = {
+    endpoint: subscription.endpoint,
+    keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth },
+    memberId: member.id,
+    lang: req.body?.lang === "en" ? "en" : "ar",
+  };
+  const existing = data.pushSubscriptions.findIndex((item) => item.endpoint === record.endpoint);
+  if (existing >= 0) data.pushSubscriptions[existing] = { ...data.pushSubscriptions[existing], ...record };
+  else data.pushSubscriptions.push(record);
+  await saveData(data);
+  res.json({ ok: true });
+});
+
+app.delete("/api/push/subscribe", async (req, res) => {
+  if (!requireMember(req, res)) return;
+  const endpoint = String(req.body?.endpoint || "");
+  data.pushSubscriptions = data.pushSubscriptions.filter((item) => item.endpoint !== endpoint);
+  await saveData(data);
+  res.json({ ok: true });
+});
+
+app.get("/api/members", (_req, res) => {
+  res.json({ members: MEMBERS });
+});
+
+app.post("/api/login", (req, res) => {
+  const ip = req.ip || "unknown";
+  if (!allowedAttempt(ip)) {
+    return res.status(429).json({ error: "TOO_MANY_ATTEMPTS" });
+  }
+  const memberId = String(req.body?.memberId || "");
+  const password = String(req.body?.password || "");
+  if (!MEMBER_IDS.has(memberId)) {
+    return res.status(400).json({ error: "INVALID_MEMBER" });
+  }
+  const expected = Buffer.from(SHARED_PASSWORD.toLowerCase());
+  const supplied = Buffer.from(password.toLowerCase());
+  const passwordMatches =
+    expected.length === supplied.length && crypto.timingSafeEqual(expected, supplied);
+  if (!passwordMatches) {
+    return res.status(401).json({ error: "INVALID_PASSWORD" });
+  }
+  const member = MEMBERS.find((item) => item.id === memberId);
+  setSessionCookie(req, res, memberId);
+  return res.json({ member, members: MEMBERS });
+});
+
+app.post("/api/logout", (req, res) => {
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.get("/api/session", (req, res) => {
+  const member = currentMember(req);
+  if (!member) return res.status(401).json({ error: "UNAUTHORIZED" });
+  return res.json({ member, members: MEMBERS });
+});
+
+app.get("/api/events", (req, res) => {
+  const member = currentMember(req);
+  if (!member) return res.status(401).json({ error: "UNAUTHORIZED" });
+  res.status(200);
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
+  res.write(`retry: 4000\nevent: ready\ndata: ${JSON.stringify({ memberId: member.id })}\n\n`);
+  eventClients.add(res);
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(": keep-alive\n\n");
+    } catch {
+      clearInterval(heartbeat);
+    }
+  }, 25000);
+  req.on("close", () => {
+    clearInterval(heartbeat);
+    eventClients.delete(res);
+  });
+});
+
+app.get("/api/transactions", (req, res) => {
+  const member = currentMember(req);
+  if (!member) return res.status(401).json({ error: "UNAUTHORIZED" });
+  const transactions = [...data.transactions].sort((a, b) => {
+    const byDate = String(b.date).localeCompare(String(a.date));
+    if (byDate !== 0) return byDate;
+    return String(b.createdAt).localeCompare(String(a.createdAt));
+  });
+  res.json({ transactions });
+});
+
+app.post("/api/transactions", async (req, res) => {
+  const member = currentMember(req);
+  if (!member) return res.status(401).json({ error: "UNAUTHORIZED" });
+
+  const memberId = String(req.body?.memberId || "");
+  const type = String(req.body?.type || "");
+  const amount = Number(req.body?.amount);
+  const date = String(req.body?.date || "");
+  const note = String(req.body?.note || "").trim();
+
+  if (!MEMBER_IDS.has(memberId)) return res.status(400).json({ error: "INVALID_MEMBER" });
+  if (!["expense", "income"].includes(type)) return res.status(400).json({ error: "INVALID_TYPE" });
+  if (!Number.isFinite(amount) || amount < 1 || amount > 700000) {
+    return res.status(400).json({ error: "INVALID_AMOUNT" });
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T12:00:00`))) {
+    return res.status(400).json({ error: "INVALID_DATE" });
+  }
+  if (note.length > 120) return res.status(400).json({ error: "NOTE_TOO_LONG" });
+
+  const now = new Date();
+  const today = toDateKey(now);
+  if (date > today) return res.status(400).json({ error: "FUTURE_DATE" });
+
+  const transaction = {
+    id: crypto.randomUUID(),
+    memberId,
+    type,
+    amount: Math.round(amount * 100) / 100,
+    date,
+    noteAr: note,
+    noteEn: note,
+    createdAt: new Date().toISOString(),
+  };
+  data.transactions.push(transaction);
+  await saveData(data);
+  broadcast("transaction", { transaction, by: member.id });
+  const actor = MEMBERS.find((item) => item.id === member.id);
+  const amountText = Number(transaction.amount).toLocaleString("en-US");
+  pushToFamily({
+    titleAr: "حركة جديدة في الميزانية",
+    titleEn: "New budget entry",
+    bodyAr: `${actor?.nameAr || "عضو"} ${type === "income" ? "أضاف" : "سجّل"} ${amountText} درهم${note ? ` — ${note}` : ""}`,
+    bodyEn: `${actor?.nameEn || "Member"} ${type === "income" ? "added" : "recorded"} ${amountText} DH${note ? ` — ${note}` : ""}`,
+    url: "/",
+  });
+  res.status(201).json({ transaction });
+});
+
+function validFlowAmount(value) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 1 || amount > 700000) return null;
+  return Math.round(amount * 100) / 100;
+}
+
+function validFlowDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  if (Number.isNaN(Date.parse(`${value}T12:00:00`))) return false;
+  return value <= toDateKey(new Date());
+}
+
+function requireMember(req, res) {
+  const member = currentMember(req);
+  if (!member) res.status(401).json({ error: "UNAUTHORIZED" });
+  return member;
+}
+
+function requireAdmin(req, res) {
+  const member = requireMember(req, res);
+  if (!member) return null;
+  if (member.id !== ADMIN_ID) {
+    res.status(403).json({ error: "ADMIN_ONLY" });
+    return null;
+  }
+  return member;
+}
+
+function sortedFlows(flows) {
+  return [...flows].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+}
+
+app.get("/api/fund", (req, res) => {
+  if (!requireMember(req, res)) return;
+  const flows = sortedFlows(data.familyFlow.filter((flow) => flow.destination === "fund"));
+  const collected = Number(data.fund.collectedBase) + flows
+    .filter((flow) => flow.kind === "contribution")
+    .reduce((sum, flow) => sum + flow.amount, 0);
+  const thisMonthKey = toDateKey(new Date()).slice(0, 7);
+  const thisMonth = flows
+    .filter((flow) => flow.kind === "contribution" && flow.date.startsWith(thisMonthKey))
+    .reduce((sum, flow) => sum + flow.amount, 0);
+  const goal = Number(data.fund.goal);
+  res.json({
+    settings: data.fund,
+    collected,
+    remaining: Math.max(0, goal - collected),
+    progress: goal > 0 ? Math.min(100, (collected / goal) * 100) : 0,
+    thisMonth,
+    flows,
+  });
+});
+
+app.put("/api/fund/settings", async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const goal = validFlowAmount(req.body?.goal);
+  const monthlyTarget = validFlowAmount(req.body?.monthlyTarget);
+  const collectedBase = Number(req.body?.collectedBase ?? 0);
+  if (goal === null || monthlyTarget === null ||
+      !Number.isFinite(collectedBase) || collectedBase < 0 || collectedBase > 700000) {
+    return res.status(400).json({ error: "INVALID_AMOUNT" });
+  }
+  data.fund = { goal, monthlyTarget, collectedBase: Math.round(collectedBase * 100) / 100 };
+  await saveData(data);
+  broadcast("fund", { settings: data.fund });
+  pushToFamily({
+    titleAr: "تم تحديث صندوق المنزل",
+    titleEn: "House fund updated",
+    bodyAr: `الهدف ${goal.toLocaleString("en-US")} درهم · المساهمة الشهرية ${monthlyTarget.toLocaleString("en-US")} درهم`,
+    bodyEn: `Goal ${goal.toLocaleString("en-US")} DH · monthly target ${monthlyTarget.toLocaleString("en-US")} DH`,
+    url: "/",
+  });
+  res.json({ settings: data.fund });
+});
+
+app.get("/api/pool", (req, res) => {
+  if (!requireMember(req, res)) return;
+  const month = String(req.query.month || toDateKey(new Date()).slice(0, 7));
+  if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ error: "INVALID_MONTH" });
+  const flows = sortedFlows(data.familyFlow.filter((flow) => flow.date.startsWith(month)));
+  const contributions = flows
+    .filter((flow) => flow.kind === "contribution" && flow.destination === "monthly")
+    .reduce((sum, flow) => sum + flow.amount, 0);
+  const withdrawals = flows
+    .filter((flow) => flow.kind === "withdrawal")
+    .reduce((sum, flow) => sum + flow.amount, 0);
+  const monthlyTransactions = data.transactions.filter((transaction) => String(transaction.date).startsWith(month));
+  const income = monthlyTransactions
+    .filter((transaction) => transaction.type === "income")
+    .reduce((sum, transaction) => sum + Number(transaction.amount), 0);
+  const expenses = monthlyTransactions
+    .filter((transaction) => transaction.type === "expense")
+    .reduce((sum, transaction) => sum + Number(transaction.amount), 0);
+  res.json({
+    month,
+    contributions,
+    income,
+    expenses,
+    withdrawals,
+    available: income + contributions - expenses - withdrawals,
+    flows,
+  });
+});
+
+app.post("/api/pool", async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const kind = String(req.body?.kind || "");
+  const destination = String(req.body?.destination || "monthly");
+  const memberId = String(req.body?.memberId || "");
+  const amount = validFlowAmount(req.body?.amount);
+  const date = String(req.body?.date || "");
+  const note = String(req.body?.note || "").trim();
+  if (kind !== "contribution" && kind !== "withdrawal") return res.status(400).json({ error: "INVALID_KIND" });
+  if (kind === "contribution" && destination !== "fund" && destination !== "monthly") {
+    return res.status(400).json({ error: "INVALID_DESTINATION" });
+  }
+  if (!MEMBER_IDS.has(memberId)) return res.status(400).json({ error: "INVALID_MEMBER" });
+  if (amount === null) return res.status(400).json({ error: "INVALID_AMOUNT" });
+  if (!validFlowDate(date)) return res.status(400).json({ error: "INVALID_DATE" });
+  if (note.length > 120) return res.status(400).json({ error: "NOTE_TOO_LONG" });
+
+  const flow = {
+    id: crypto.randomUUID(),
+    kind,
+    destination: kind === "withdrawal" ? "monthly" : destination,
+    memberId,
+    amount,
+    date,
+    note: note || (kind === "withdrawal" ? "سحب من مال الشهر" : "مساهمة العائلة"),
+    createdAt: new Date().toISOString(),
+  };
+  data.familyFlow.push(flow);
+  await saveData(data);
+  broadcast("flow", { flow, by: ADMIN_ID });
+  const actor = MEMBERS.find((item) => item.id === member.id);
+  const amountText = Number(flow.amount).toLocaleString("en-US");
+  const nameAr = actor?.nameAr || "عضو";
+  const nameEn = actor?.nameEn || "Member";
+  const isContribution = kind === "contribution";
+  const isFund = flow.destination === "fund";
+  pushToFamily({
+    titleAr: "حركة أموال العائلة",
+    titleEn: "Family money update",
+    bodyAr: isContribution
+      ? `${nameAr} أضاف ${amountText} درهم إلى ${isFund ? "صندوق المنزل" : "مال الشهر"}${flow.note ? ` — ${flow.note}` : ""}`
+      : `${nameAr} سحب ${amountText} درهم من مال الشهر${flow.note ? ` — ${flow.note}` : ""}`,
+    bodyEn: isContribution
+      ? `${nameEn} added ${amountText} DH to ${isFund ? "the house fund" : "the monthly money"}${flow.note ? ` — ${flow.note}` : ""}`
+      : `${nameEn} withdrew ${amountText} DH from the monthly money${flow.note ? ` — ${flow.note}` : ""}`,
+    url: isFund ? "/" : "/",
+  });
+  res.status(201).json({ flow });
+});
+
+if (fs.existsSync(DIST_DIR)) {
+  app.use(express.static(DIST_DIR, { maxAge: "1h", etag: true }));
+  app.use((req, res, next) => {
+    if (req.method !== "GET" || req.path.startsWith("/api/")) return next();
+    res.sendFile(path.join(DIST_DIR, "index.html"));
+  });
+}
+
+app.use((req, res) => {
+  res.status(404).json({ error: "NOT_FOUND" });
+});
+
+app.use((error, _req, res, _next) => {
+  console.error(error);
+  res.status(500).json({ error: "SERVER_ERROR" });
+});
+
+export const handler = serverlessHttp(app);
+export default handler;
+
+if (!IS_VERCEL) {
+  const server = app.listen(PORT, "0.0.0.0", () => {
+    console.log(`\n  Mirssad family ledger listening on http://localhost:${PORT}\n`);
+  });
+  function shutdown() {
+    server.close(() => process.exit(0));
+  }
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
