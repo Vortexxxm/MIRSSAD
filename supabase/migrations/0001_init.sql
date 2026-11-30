@@ -5,6 +5,7 @@ create extension if not exists pgcrypto;
 create table if not exists public.app_settings (
   id smallint primary key default 1 check (id = 1),
   session_secret text not null,
+  push_keys jsonb,
   created_at timestamptz not null default now()
 );
 

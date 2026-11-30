@@ -18,23 +18,17 @@ npm run build
 npm start
 ```
 
-## النشر على Vercel (البيانات في GitHub)
+## النشر على Vercel (البيانات في Supabase)
 
-المشروع مهيأ ليعمل كدالة Vercel (`api/index.mjs`) مع تخزين البيانات في ملف `server/data/ledger.json` داخل مستودع GitHub عبر GitHub Contents API.
+المشروع يدعم Supabase كقاعدة بيانات أساسية. فعّلها هكذا:
 
-1. انشر المستودع على GitHub.
-2. في Vercel، استورد المستودع (إعدادات Vite جاهزة في `vercel.json`).
-3. أضف متغيرات البيئة في Vercel:
+1. في Supabase SQL Editor، نفّذ محتوى `supabase/migrations/0001_init.sql` مرة واحدة.
+2. في Vercel، أضف متغيرات البيئة:
+   - `SUPABASE_URL` = `https://<PROJECT_REF>.supabase.co`
+   - `SUPABASE_SERVICE_ROLE_KEY` = مفتاح service role (سري — لا تشاركه)
+3. أعد النشر. تحقق من `https://<موقعك>/api/health` — يجب أن يظهر `"storage":"supabase"`.
 
-| المتغير | المثال | مطلوب |
-| --- | --- | --- |
-| `GITHUB_TOKEN` | github_pat_... | نعم — توكن بصلاحية قراءة/كتابة المحتوى |
-| `GITHUB_REPO` | `your-name/mirssad-family-budget` | نعم |
-| `GITHUB_DATA_PATH` | `server/data/ledger.json` | لا (افتراضي) |
-| `GITHUB_BRANCH` | `main` | لا |
-| `FAMILY_PASSWORD` | `mirssad` | لا (افتراضي) |
-
-4. انشر. عند أول كتابة سيتم تحديث الملف في GitHub تلقائياً.
+عند غياب متغيرات Supabase، يمكن استخدام GitHub كبديل (`GITHUB_TOKEN` + `GITHUB_REPO`)، وإلا يعمل التطبيق محلياً بملف JSON.
 
 > ملاحظة: على Vercel لا تبقى اتصالات SSE مفتوحة طويلاً، لذلك يعتمد التحديث المباشر على تحديث كل 20 ثانية وعند العودة للصفحة، مع إشعارات Push فورية.
 

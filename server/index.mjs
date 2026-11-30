@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import webpush from "web-push";
 import serverlessHttp from "serverless-http";
+import { createClient } from "@supabase/supabase-js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -22,6 +23,12 @@ const GITHUB_REPO = process.env.GITHUB_REPO || "";
 const GITHUB_DATA_PATH = process.env.GITHUB_DATA_PATH || "server/data/ledger.json";
 const GITHUB_BRANCH = process.env.GITHUB_BRANCH || "";
 const REMOTE_ENABLED = IS_VERCEL && Boolean(GITHUB_TOKEN && GITHUB_REPO);
+const SUPABASE_URL = process.env.SUPABASE_URL || "";
+const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+const SUPABASE_ENABLED = Boolean(SUPABASE_URL && SUPABASE_SERVICE_KEY);
+const supabase = SUPABASE_ENABLED
+  ? createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { auth: { persistSession: false } })
+  : null;
 let remoteSha = null;
 
 function githubHeaders() {
@@ -210,7 +217,125 @@ function initialData() {
   };
 }
 
+async function readSupabaseData() {
+  const [appResult, settingsResult, txResult, flowResult, subResult] = await Promise.all([
+    supabase.from("app_settings").select("*").eq("id", 1).maybeSingle(),
+    supabase.from("fund_settings").select("*").eq("id", 1).maybeSingle(),
+    supabase.from("transactions").select("*"),
+    supabase.from("family_flow").select("*"),
+    supabase.from("push_subscriptions").select("*"),
+  ]);
+  const errors = [appResult.error, settingsResult.error, txResult.error, flowResult.error, subResult.error].filter(Boolean);
+  if (errors.length) throw new Error(errors.map((item) => item.message).join("; "));
+  if (!settingsResult.data) return null;
+  const app = appResult.data || {};
+  return {
+    version: 3,
+    sessionSecret: app.session_secret || crypto.randomBytes(32).toString("hex"),
+    pushKeys: app.push_keys || undefined,
+    fund: {
+      goal: Number(settingsResult.data.goal),
+      monthlyTarget: Number(settingsResult.data.monthly_target),
+      collectedBase: Number(settingsResult.data.collected_base || 0),
+    },
+    transactions: (txResult.data || []).map((row) => ({
+      id: row.id,
+      memberId: row.member_id,
+      type: row.type,
+      amount: Number(row.amount),
+      date: row.date,
+      noteAr: row.note_ar || "",
+      noteEn: row.note_en || "",
+      createdAt: row.created_at,
+    })),
+    familyFlow: (flowResult.data || []).map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      destination: row.destination,
+      memberId: row.member_id,
+      amount: Number(row.amount),
+      date: row.date,
+      note: row.note || "",
+      createdAt: row.created_at,
+    })),
+    pushSubscriptions: (subResult.data || []).map((row) => ({
+      endpoint: row.endpoint,
+      keys: row.keys,
+      memberId: row.member_id,
+      lang: row.lang || "ar",
+      createdAt: row.created_at,
+    })),
+  };
+}
+
+async function writeSupabaseData(value) {
+  const appError = await supabase.from("app_settings").upsert({
+    id: 1,
+    session_secret: value.sessionSecret,
+    push_keys: value.pushKeys || null,
+  });
+  if (appError.error) throw new Error(appError.error.message);
+  const fundError = await supabase.from("fund_settings").upsert({
+    id: 1,
+    goal: value.fund.goal,
+    monthly_target: value.fund.monthlyTarget,
+    collected_base: value.fund.collectedBase || 0,
+    updated_at: new Date().toISOString(),
+  });
+  if (fundError.error) throw new Error(fundError.error.message);
+  if (value.transactions?.length) {
+    const result = await supabase.from("transactions").upsert(value.transactions.map((row) => ({
+      id: row.id,
+      member_id: row.memberId,
+      type: row.type,
+      amount: row.amount,
+      date: row.date,
+      note_ar: row.noteAr,
+      note_en: row.noteEn,
+      created_at: row.createdAt,
+    })));
+    if (result.error) throw new Error(result.error.message);
+  }
+  if (value.familyFlow?.length) {
+    const result = await supabase.from("family_flow").upsert(value.familyFlow.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      destination: row.destination,
+      member_id: row.memberId,
+      amount: row.amount,
+      date: row.date,
+      note: row.note,
+      created_at: row.createdAt,
+    })));
+    if (result.error) throw new Error(result.error.message);
+  }
+  const existingSubs = await supabase.from("push_subscriptions").select("endpoint");
+  if (!existingSubs.error) {
+    const wanted = new Set((value.pushSubscriptions || []).map((row) => row.endpoint));
+    const stale = (existingSubs.data || []).filter((row) => !wanted.has(row.endpoint)).map((row) => row.endpoint);
+    if (stale.length) await supabase.from("push_subscriptions").delete().in("endpoint", stale);
+  }
+  if (value.pushSubscriptions?.length) {
+    const result = await supabase.from("push_subscriptions").upsert(value.pushSubscriptions.map((row) => ({
+      endpoint: row.endpoint,
+      keys: row.keys,
+      member_id: row.memberId,
+      lang: row.lang || "ar",
+      created_at: row.createdAt || new Date().toISOString(),
+    })));
+    if (result.error) throw new Error(result.error.message);
+  }
+}
+
 async function loadData() {
+  if (SUPABASE_ENABLED) {
+    try {
+      const parsed = await readSupabaseData();
+      if (parsed && Array.isArray(parsed.transactions) && parsed.sessionSecret) return normalizeData(parsed);
+    } catch (error) {
+      console.error("Unable to read Supabase ledger:", error.message);
+    }
+  }
   if (REMOTE_ENABLED) {
     try {
       const parsed = await readRemoteData();
@@ -255,6 +380,10 @@ function normalizeData(parsed) {
 }
 
 async function saveData(value) {
+  if (SUPABASE_ENABLED) {
+    await writeSupabaseData(value);
+    return;
+  }
   if (REMOTE_ENABLED) {
     await writeRemoteData(value);
     return;
@@ -410,7 +539,7 @@ function allowedAttempt(ip) {
 }
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, storage: REMOTE_ENABLED ? "github" : "file" });
+  res.json({ ok: true, storage: SUPABASE_ENABLED ? "supabase" : REMOTE_ENABLED ? "github" : "file" });
 });
 
 app.get("/api/push/config", (req, res) => {
