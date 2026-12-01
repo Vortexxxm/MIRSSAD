@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import webpush from "web-push";
-import serverlessHttp from "serverless-http";
+
 import { createClient } from "@supabase/supabase-js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -459,6 +459,7 @@ function pushToFamily(message) {
 
 const app = express();
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "64kb" }));
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -892,17 +893,14 @@ app.use((error, _req, res, _next) => {
   res.status(500).json({ error: "SERVER_ERROR" });
 });
 
-export const handler = serverlessHttp(app);
-export default handler;
-
 export function apiHandler(path) {
-  const wrapped = serverlessHttp(app);
   return async (req, res) => {
     if (path !== "/api/health") await initialize();
     const queryIndex = req.url ? req.url.indexOf("?") : -1;
     const query = queryIndex >= 0 ? req.url.slice(queryIndex) : "";
-    req.url = `${path}${query}`;
-    return wrapped(req, res);
+    const currentPath = queryIndex >= 0 ? req.url.slice(0, queryIndex) : req.url;
+    if (currentPath !== path) req.url = `${path}${query}`;
+    return app(req, res);
   };
 }
 
