@@ -22,7 +22,7 @@ npm start
 
 المشروع يدعم Supabase كقاعدة بيانات أساسية. فعّلها هكذا:
 
-1. في Supabase SQL Editor، نفّذ محتوى `supabase/migrations/0001_init.sql` مرة واحدة.
+1. في Supabase SQL Editor، نفّذ محتوى `supabase/migrations/0001_init.sql` مرة واحدة. الملف آمن لإعادة التشغيل، ويمكن تشغيله كاملاً مرة أخرى إذا توقف في المنتصف.
 2. في Vercel → المشروع `mirssad` → Settings → Environment Variables، أضف:
    - `SUPABASE_URL` = `https://mxjyywqchooduwrgkhkn.supabase.co`
    - `SUPABASE_SERVICE_ROLE_KEY` = مفتاح service role (سري — لا تشاركه)

@@ -1,4 +1,4 @@
--- Mirssad family budget — Supabase schema (ready to apply once the project is restored)
+-- Mirssad family budget — Supabase schema (idempotent: safe to run more than once)
 
 create extension if not exists pgcrypto;
 
@@ -67,6 +67,25 @@ alter table public.push_subscriptions enable row level security;
 
 -- No policies for anon/authenticated: only the server-side service role key can read/write.
 
-alter publication supabase_realtime add table public.transactions;
-alter publication supabase_realtime add table public.family_flow;
-alter publication supabase_realtime add table public.fund_settings;
+-- Realtime publication (idempotent: Supabase may already have added these tables).
+do $$
+declare
+  target_table text;
+begin
+  if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    execute 'create publication supabase_realtime';
+  end if;
+
+  foreach target_table in array array['transactions', 'family_flow', 'fund_settings']
+  loop
+    if not exists (
+      select 1
+      from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = target_table
+    ) then
+      execute format('alter publication supabase_realtime add table public.%I', target_table);
+    end if;
+  end loop;
+end $$;
