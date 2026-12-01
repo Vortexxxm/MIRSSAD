@@ -297,6 +297,19 @@ export const copy = {
   flowDateError: { ar: "اختر تاريخاً صحيحاً.", en: "Choose a valid date." },
   flowNoteError: { ar: "السبب طويل جداً.", en: "The reason is too long." },
   flowSaveFailed: { ar: "تعذر حفظ الحركة. حاول مرة أخرى.", en: "Couldn't save the movement. Try again." },
+  storageUnavailable: {
+    ar: "الحفظ غير مفعّل على هذه النسخة: قاعدة البيانات المشتركة لم تُضبط بعد. لم تُضف أي حركة.",
+    en: "Saving is turned off on this deployment: the shared database isn't configured yet. Nothing was added.",
+  },
+  storageWriteFailed: {
+    ar: "تعذر إتمام الحفظ لأن التخزين غير متاح الآن. أعد المحاولة بعد قليل — لن تتكرر الحركة.",
+    en: "The save couldn't complete because storage is unavailable right now. Try again shortly — the entry won't be duplicated.",
+  },
+  storageBannerTitle: { ar: "الحفظ غير مفعّل", en: "Saving is off" },
+  storageBannerBody: {
+    ar: "لن تُحفظ الحركات على هذه النسخة. فعّل قاعدة البيانات المشتركة (Supabase) في إعدادات النشر لتبقى بيانات العائلة محفوظة على كل الأجهزة.",
+    en: "New entries won't be saved on this deployment. Enable the shared database (Supabase) in the deployment settings so the family data stays saved on every device.",
+  },
   flowSavedBy: { ar: "{{name}} سجّل حركة أموال جديدة.", en: "{{name}} recorded a new money movement." },
 
   toastAddedBy: { ar: "أضاف {{name}} حركة جديدة.", en: "{{name}} added a new transaction." },

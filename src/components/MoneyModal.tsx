@@ -7,7 +7,7 @@ import { tr } from "../copy";
 import { dateKey } from "../format";
 import { Avatar } from "./Avatar";
 
-type FieldError = "amount" | "date" | "member" | "note" | "save" | null;
+type FieldError = "amount" | "date" | "member" | "note" | "save" | "storage" | "storageWrite" | null;
 
 export function MoneyModal({
   open,
@@ -96,7 +96,9 @@ export function MoneyModal({
         : error === "member" ? tr("modalMemberError", lang)
           : error === "note" ? tr("flowNoteError", lang)
             : error === "save" ? tr("flowSaveFailed", lang)
-              : null;
+              : error === "storage" ? tr("storageUnavailable", lang)
+                : error === "storageWrite" ? tr("storageWriteFailed", lang)
+                  : null;
 
   function validate(): boolean {
     const numeric = Number(amount.replace(/,/g, ""));
@@ -138,9 +140,10 @@ export function MoneyModal({
       setSaving(false);
       setSuccess(true);
       closeTimer.current = window.setTimeout(() => onClose(), 650);
-    } catch {
+    } catch (errorValue) {
       setSaving(false);
-      setError("save");
+      const code = errorValue instanceof Error ? errorValue.message : "";
+      setError(code === "STORAGE_UNAVAILABLE" ? "storage" : code === "STORAGE_WRITE_FAILED" ? "storageWrite" : "save");
     }
   }
 

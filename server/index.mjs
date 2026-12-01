@@ -385,23 +385,58 @@ function normalizeData(parsed) {
     parsed.familyFlow = [];
     changed = true;
   }
-  if (changed) void saveData(parsed);
+  if (changed) {
+    void saveData(parsed).catch((error) => {
+      console.error("Ledger normalization save failed:", error?.message || error);
+    });
+  }
   return parsed;
 }
 
 async function saveData(value) {
-  if (SUPABASE_ENABLED) {
-    await withTimeout(writeSupabaseData(value), 7000, "Supabase write");
-    return;
+  try {
+    if (IS_VERCEL && !SUPABASE_ENABLED) {
+      // Vercel functions have a read-only bundle and ephemeral instances:
+      // without a shared database nothing can be persisted safely.
+      const error = new Error("Persistent storage is not configured");
+      error.code = "STORAGE_UNAVAILABLE";
+      throw error;
+    }
+    if (SUPABASE_ENABLED) {
+      await withTimeout(writeSupabaseData(value), 7000, "Supabase write");
+      return;
+    }
+    if (REMOTE_ENABLED) {
+      await withTimeout(writeRemoteData(value), 7000, "GitHub write");
+      return;
+    }
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const temporary = `${DATA_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(value, null, 2), "utf8");
+    fs.renameSync(temporary, DATA_FILE);
+  } catch (error) {
+    if (error?.code === "STORAGE_UNAVAILABLE") throw error;
+    console.error("Storage write failed:", error?.message || error);
+    const failure = new Error(error?.message || "Storage write failed");
+    failure.code = "STORAGE_WRITE_FAILED";
+    failure.cause = error;
+    throw failure;
   }
-  if (REMOTE_ENABLED) {
-    await withTimeout(writeRemoteData(value), 7000, "GitHub write");
-    return;
-  }
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const temporary = `${DATA_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(value, null, 2), "utf8");
-  fs.renameSync(temporary, DATA_FILE);
+}
+
+function storagePersistent() {
+  return !IS_VERCEL || SUPABASE_ENABLED;
+}
+
+function sanitizeRequestId(value) {
+  const text = String(value || "");
+  return /^[a-zA-Z0-9-]{8,64}$/.test(text) ? text : "";
+}
+
+function deterministicId(requestId, scope) {
+  if (!requestId) return null;
+  const hash = crypto.createHash("sha256").update(`mirssad:${scope}:${requestId}`).digest("hex");
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
 let data = null;
@@ -580,7 +615,11 @@ function allowedAttempt(ip) {
 }
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, storage: SUPABASE_ENABLED ? "supabase" : REMOTE_ENABLED ? "github" : "file" });
+  res.json({
+    ok: true,
+    storage: SUPABASE_ENABLED ? "supabase" : REMOTE_ENABLED ? "github" : "file",
+    persistent: storagePersistent(),
+  });
 });
 
 app.get("/api/push/config", (req, res) => {
@@ -602,17 +641,20 @@ app.post("/api/push/subscribe", async (req, res) => {
     lang: req.body?.lang === "en" ? "en" : "ar",
   };
   const existing = data.pushSubscriptions.findIndex((item) => item.endpoint === record.endpoint);
-  if (existing >= 0) data.pushSubscriptions[existing] = { ...data.pushSubscriptions[existing], ...record };
-  else data.pushSubscriptions.push(record);
-  await saveData(data);
+  const nextSubscriptions = [...data.pushSubscriptions];
+  if (existing >= 0) nextSubscriptions[existing] = { ...nextSubscriptions[existing], ...record };
+  else nextSubscriptions.push(record);
+  await saveData({ ...data, pushSubscriptions: nextSubscriptions });
+  data.pushSubscriptions = nextSubscriptions;
   res.json({ ok: true });
 });
 
 app.delete("/api/push/subscribe", async (req, res) => {
   if (!requireMember(req, res)) return;
   const endpoint = String(req.body?.endpoint || "");
-  data.pushSubscriptions = data.pushSubscriptions.filter((item) => item.endpoint !== endpoint);
-  await saveData(data);
+  const nextSubscriptions = data.pushSubscriptions.filter((item) => item.endpoint !== endpoint);
+  await saveData({ ...data, pushSubscriptions: nextSubscriptions });
+  data.pushSubscriptions = nextSubscriptions;
   res.json({ ok: true });
 });
 
@@ -712,8 +754,15 @@ app.post("/api/transactions", async (req, res) => {
   const today = toDateKey(now);
   if (date > today) return res.status(400).json({ error: "FUTURE_DATE" });
 
+  const requestId = sanitizeRequestId(req.body?.requestId);
+  const requestedId = deterministicId(requestId, "transaction");
+  if (requestedId) {
+    const existing = data.transactions.find((item) => item.id === requestedId);
+    if (existing) return res.json({ transaction: existing });
+  }
+
   const transaction = {
-    id: crypto.randomUUID(),
+    id: requestedId || crypto.randomUUID(),
     memberId,
     type,
     amount: Math.round(amount * 100) / 100,
@@ -722,8 +771,9 @@ app.post("/api/transactions", async (req, res) => {
     noteEn: note,
     createdAt: new Date().toISOString(),
   };
-  data.transactions.push(transaction);
-  await saveData(data);
+  const nextTransactions = [...data.transactions, transaction];
+  await saveData({ ...data, transactions: nextTransactions });
+  data.transactions = nextTransactions;
   broadcast("transaction", { transaction, by: member.id });
   const actor = MEMBERS.find((item) => item.id === member.id);
   const amountText = Number(transaction.amount).toLocaleString("en-US");
@@ -799,8 +849,9 @@ app.put("/api/fund/settings", async (req, res) => {
       !Number.isFinite(collectedBase) || collectedBase < 0 || collectedBase > 700000) {
     return res.status(400).json({ error: "INVALID_AMOUNT" });
   }
-  data.fund = { goal, monthlyTarget, collectedBase: Math.round(collectedBase * 100) / 100 };
-  await saveData(data);
+  const nextFund = { goal, monthlyTarget, collectedBase: Math.round(collectedBase * 100) / 100 };
+  await saveData({ ...data, fund: nextFund });
+  data.fund = nextFund;
   broadcast("fund", { settings: data.fund });
   pushToFamily({
     titleAr: "تم تحديث صندوق المنزل",
@@ -842,7 +893,8 @@ app.get("/api/pool", (req, res) => {
 });
 
 app.post("/api/pool", async (req, res) => {
-  if (!requireAdmin(req, res)) return;
+  const member = requireAdmin(req, res);
+  if (!member) return;
   const kind = String(req.body?.kind || "");
   const destination = String(req.body?.destination || "monthly");
   const memberId = String(req.body?.memberId || "");
@@ -858,8 +910,15 @@ app.post("/api/pool", async (req, res) => {
   if (!validFlowDate(date)) return res.status(400).json({ error: "INVALID_DATE" });
   if (note.length > 120) return res.status(400).json({ error: "NOTE_TOO_LONG" });
 
+  const requestId = sanitizeRequestId(req.body?.requestId);
+  const requestedId = deterministicId(requestId, "flow");
+  if (requestedId) {
+    const existing = data.familyFlow.find((item) => item.id === requestedId);
+    if (existing) return res.json({ flow: existing });
+  }
+
   const flow = {
-    id: crypto.randomUUID(),
+    id: requestedId || crypto.randomUUID(),
     kind,
     destination: kind === "withdrawal" ? "monthly" : destination,
     memberId,
@@ -868,8 +927,9 @@ app.post("/api/pool", async (req, res) => {
     note: note || (kind === "withdrawal" ? "سحب من مال الشهر" : "مساهمة العائلة"),
     createdAt: new Date().toISOString(),
   };
-  data.familyFlow.push(flow);
-  await saveData(data);
+  const nextFlow = [...data.familyFlow, flow];
+  await saveData({ ...data, familyFlow: nextFlow });
+  data.familyFlow = nextFlow;
   broadcast("flow", { flow, by: ADMIN_ID });
   const actor = MEMBERS.find((item) => item.id === member.id);
   const amountText = Number(flow.amount).toLocaleString("en-US");
@@ -905,6 +965,9 @@ app.use((req, res) => {
 
 app.use((error, _req, res, _next) => {
   console.error(error);
+  if (error?.code === "STORAGE_UNAVAILABLE" || error?.code === "STORAGE_WRITE_FAILED") {
+    return res.status(503).json({ error: error.code });
+  }
   res.status(500).json({ error: "SERVER_ERROR" });
 });
 

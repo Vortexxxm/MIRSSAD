@@ -4,23 +4,23 @@ import http from "node:http";
 
 const { apiHandler } = await import("../server/index.mjs");
 
-const handlers = {
-  "/api/health": apiHandler("/api/health"),
-  "/api/members": apiHandler("/api/members"),
-  "/api/session": apiHandler("/api/session"),
-  "/api/login": apiHandler("/api/login"),
-};
+const handlers = new Map();
+
+function handlerFor(path) {
+  if (!handlers.has(path)) handlers.set(path, apiHandler(path));
+  return handlers.get(path);
+}
 
 const server = http.createServer(async (req, res) => {
   try {
     const url = req.url || "/";
     const path = url.split("?")[0];
-    const handler = handlers[path];
-    if (!handler) {
+    if (!path.startsWith("/api/")) {
       res.statusCode = 404;
       res.end("no route");
       return;
     }
+    const handler = handlerFor(path);
     // Simulate Vercel possibly passing a function-relative URL for one case.
     if (path === "/api/health" && process.env.SIM_STRIP === "1") {
       req.url = "/?probe=1";

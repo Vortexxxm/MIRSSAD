@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FAMILY_MEMBERS, type FamilyFlow, type FundSettings, type Language, type Member, type Transaction, type TransactionType, type View } from "./types";
-import { ApiError, addFlow, addTransaction, getFund, getPool, getSession, getTransactions, login, logout, updateFundSettings } from "./lib/api";
+import { ApiError, addFlow, addTransaction, getFund, getHealth, getPool, getSession, getTransactions, login, logout, updateFundSettings } from "./lib/api";
 import { AuthScreen } from "./components/AuthScreen";
 import { Sidebar } from "./components/Sidebar";
 import { MobileHeader, MobileNav } from "./components/MobileChrome";
@@ -16,6 +16,12 @@ import { tr } from "./copy";
 import { dateKey, monthKey, parseDateKey, sortTransactions } from "./format";
 
 type Status = "booting" | "signedOut" | "signedIn";
+
+function newRequestId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  if (uuid) return uuid;
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function getInitialLanguage(): Language {
   const stored = window.localStorage.getItem("mirssad_lang");
@@ -61,11 +67,13 @@ export default function App() {
   const [fund, setFund] = useState<{ settings: FundSettings; collected: number; remaining: number; progress: number; thisMonth: number; flows: FamilyFlow[] } | null>(null);
   const [pool, setPool] = useState<Awaited<ReturnType<typeof getPool>> | null>(null);
   const [newFlowId, setNewFlowId] = useState<string | null>(null);
+  const [storagePersistent, setStoragePersistent] = useState<boolean | null>(null);
   const [toast, setToast] = useState<ToastData | null>(null);
   const [newTransactionId, setNewTransactionId] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   const newIdTimer = useRef<number | null>(null);
   const newFlowTimer = useRef<number | null>(null);
+  const pendingSaveIds = useRef<Record<string, { signature: string; requestId: string }>>({});
 
   const showToast = useCallback((message: string, tone: ToastData["tone"] = "success") => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
@@ -102,6 +110,20 @@ export default function App() {
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
     window.localStorage.setItem("mirssad_lang", lang);
   }, [lang]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getHealth()
+      .then((result) => {
+        if (!cancelled) setStoragePersistent(result.persistent !== false);
+      })
+      .catch(() => {
+        // Keep the neutral state when health cannot be reached.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -295,8 +317,13 @@ export default function App() {
     date: string;
     note: string;
   }) {
+    const signature = JSON.stringify(payload);
+    const pending = pendingSaveIds.current.transaction;
+    const requestId = pending?.signature === signature ? pending.requestId : newRequestId();
+    pendingSaveIds.current.transaction = { signature, requestId };
     try {
-      const { transaction } = await addTransaction(payload);
+      const { transaction } = await addTransaction({ ...payload, requestId });
+      delete pendingSaveIds.current.transaction;
       setTransactions((previous) => {
         if (previous.some((item) => item.id === transaction.id)) return previous;
         return sortTransactions([transaction, ...previous]);
@@ -333,8 +360,13 @@ export default function App() {
     date: string;
     note: string;
   }) {
+    const signature = JSON.stringify(payload);
+    const pending = pendingSaveIds.current.flow;
+    const requestId = pending?.signature === signature ? pending.requestId : newRequestId();
+    pendingSaveIds.current.flow = { signature, requestId };
     try {
-      const { flow } = await addFlow(payload);
+      const { flow } = await addFlow({ ...payload, requestId });
+      delete pendingSaveIds.current.flow;
       markNewFlow(flow.id);
       const flowMonth = new Date(parseDateKey(flow.date));
       setMonth(new Date(flowMonth.getFullYear(), flowMonth.getMonth(), 1, 12));
@@ -395,6 +427,12 @@ export default function App() {
         />
 
         <main className="app-content" id="main-content">
+          {storagePersistent === false ? (
+            <div className="storage-banner" role="status">
+              <span className="storage-banner__title">{tr("storageBannerTitle", lang)}</span>
+              <span className="storage-banner__body">{tr("storageBannerBody", lang)}</span>
+            </div>
+          ) : null}
           <div className="page-transition" key={view}>
             {view === "overview" ? (
               <OverviewPage

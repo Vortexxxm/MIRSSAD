@@ -15,7 +15,7 @@ import { Avatar } from "./Avatar";
 import { tr } from "../copy";
 import { dateKey } from "../format";
 
-type FormError = "amount" | "date" | "member" | "note" | "future" | "save" | null;
+type FormError = "amount" | "date" | "member" | "note" | "future" | "save" | "storage" | "storageWrite" | null;
 
 const expenseIdeas: Record<Language, string[]> = {
   ar: ["الكراء", "الماء والكهرباء", "التسوق", "المواصلات", "التعليم", "الإنترنت", "الصيدلية"],
@@ -211,6 +211,10 @@ export function TransactionModal({
         setError("member");
       } else if (code === "NOTE_TOO_LONG") {
         setError("note");
+      } else if (code === "STORAGE_UNAVAILABLE") {
+        setError("storage");
+      } else if (code === "STORAGE_WRITE_FAILED") {
+        setError("storageWrite");
       } else {
         setError("save");
       }
@@ -232,7 +236,11 @@ export function TransactionModal({
               ? tr("modalFutureError", lang)
               : error === "save"
                 ? tr("toastSaveFailed", lang)
-                : null;
+                : error === "storage"
+                  ? tr("storageUnavailable", lang)
+                  : error === "storageWrite"
+                    ? tr("storageWriteFailed", lang)
+                    : null;
 
   const modal = (
     <div

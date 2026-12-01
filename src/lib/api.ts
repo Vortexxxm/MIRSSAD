@@ -58,6 +58,10 @@ export async function getSession(): Promise<{ member: Member; members: Member[] 
   return request("/api/session");
 }
 
+export async function getHealth(): Promise<{ ok: boolean; storage: "supabase" | "github" | "file"; persistent: boolean }> {
+  return request("/api/health");
+}
+
 export async function getTransactions(): Promise<{ transactions: Transaction[] }> {
   return request("/api/transactions");
 }
@@ -68,6 +72,7 @@ export async function addTransaction(payload: {
   amount: number;
   date: string;
   note: string;
+  requestId?: string;
 }): Promise<{ transaction: Transaction }> {
   return request("/api/transactions", {
     method: "POST",
@@ -97,6 +102,7 @@ export async function addFlow(payload: {
   amount: number;
   date: string;
   note: string;
+  requestId?: string;
 }): Promise<{ flow: FamilyFlow }> {
   return request("/api/pool", {
     method: "POST",

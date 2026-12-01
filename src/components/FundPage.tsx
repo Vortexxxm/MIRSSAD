@@ -67,9 +67,14 @@ export function FundPage({
       setEditing(false);
       setSaved(true);
       window.setTimeout(() => setSaved(false), 2600);
-    } catch {
+    } catch (errorValue) {
       setSaving(false);
-      setError(tr("flowSaveFailed", lang));
+      const code = errorValue instanceof Error ? errorValue.message : "";
+      setError(code === "STORAGE_UNAVAILABLE"
+        ? tr("storageUnavailable", lang)
+        : code === "STORAGE_WRITE_FAILED"
+          ? tr("storageWriteFailed", lang)
+          : tr("flowSaveFailed", lang));
     }
   }
 
