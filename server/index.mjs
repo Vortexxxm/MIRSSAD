@@ -9,14 +9,14 @@ import { createClient } from "@supabase/supabase-js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const DATA_DIR = path.join(ROOT, "server", "data");
+const DATA_DIR = process.env.MIRSSAD_DATA_DIR || path.join(ROOT, "server", "data");
 const DATA_FILE = path.join(DATA_DIR, "ledger.json");
 const DIST_DIR = path.join(ROOT, "dist");
 
 const PORT = Number(process.env.PORT || 3001);
 const SHARED_PASSWORD = process.env.FAMILY_PASSWORD || "mirssad";
 const COOKIE_NAME = "mirssad_session";
-const SESSION_DAYS = 30;
+const SESSION_DAYS = 180;
 const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN || "";
 const GITHUB_REPO = process.env.GITHUB_REPO || "";
@@ -486,12 +486,27 @@ function encode(value) {
   return Buffer.from(value).toString("base64url");
 }
 
+let cachedSessionKey = "";
+function sessionKey() {
+  if (cachedSessionKey) return cachedSessionKey;
+  if (process.env.SESSION_SECRET) {
+    cachedSessionKey = process.env.SESSION_SECRET;
+  } else if (IS_VERCEL && !SUPABASE_ENABLED && !REMOTE_ENABLED) {
+    // No shared persistent storage on this deployment: derive a stable key from
+    // the family password so signed cookies stay valid across function instances.
+    cachedSessionKey = crypto.createHash("sha256").update(`mirssad-session:${SHARED_PASSWORD}`).digest("hex");
+  } else {
+    cachedSessionKey = data.sessionSecret;
+  }
+  return cachedSessionKey;
+}
+
 function signToken(memberId) {
   const payload = encode(JSON.stringify({
     sub: memberId,
     exp: Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000,
   }));
-  const signature = crypto.createHmac("sha256", data.sessionSecret).update(payload).digest("base64url");
+  const signature = crypto.createHmac("sha256", sessionKey()).update(payload).digest("base64url");
   return `${payload}.${signature}`;
 }
 
@@ -499,7 +514,7 @@ function verifyToken(token) {
   if (!token || typeof token !== "string") return null;
   const [payload, signature] = token.split(".");
   if (!payload || !signature) return null;
-  const expected = crypto.createHmac("sha256", data.sessionSecret).update(payload).digest("base64url");
+  const expected = crypto.createHmac("sha256", sessionKey()).update(payload).digest("base64url");
   const provided = Buffer.from(signature);
   const wanted = Buffer.from(expected);
   if (provided.length !== wanted.length || !crypto.timingSafeEqual(provided, wanted)) return null;
