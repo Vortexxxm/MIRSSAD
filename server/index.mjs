@@ -339,12 +339,13 @@ async function writeSupabaseData(value) {
 
 async function loadData() {
   if (SUPABASE_ENABLED) {
-    try {
-      const parsed = await withTimeout(readSupabaseData(), 6000, "Supabase read");
-      if (parsed && Array.isArray(parsed.transactions) && parsed.sessionSecret) return normalizeData(parsed);
-    } catch (error) {
-      console.error("Unable to read Supabase ledger:", error.message);
+    // Never fall back to a local/empty ledger when Supabase is configured:
+    // a transient read failure must not overwrite the shared family ledger.
+    const parsed = await withTimeout(readSupabaseData(), 6000, "Supabase read");
+    if (!parsed || !Array.isArray(parsed.transactions) || !parsed.sessionSecret) {
+      throw new Error("Supabase ledger is incomplete");
     }
+    return normalizeData(parsed);
   }
   if (REMOTE_ENABLED) {
     try {
@@ -443,25 +444,42 @@ let data = null;
 let initialization = null;
 const PUSH_SUBJECT = process.env.VAPID_SUBJECT || "mailto:family@mirssad.local";
 
+async function ensurePushKeys() {
+  let changed = false;
+  if (!data.pushKeys?.publicKey || !data.pushKeys?.privateKey) {
+    const keys = webpush.generateVAPIDKeys();
+    data.pushKeys = { publicKey: keys.publicKey, privateKey: keys.privateKey };
+    changed = true;
+  }
+  if (!Array.isArray(data.pushSubscriptions)) {
+    data.pushSubscriptions = [];
+    changed = true;
+  }
+  if (changed) {
+    if (SUPABASE_ENABLED) {
+      await saveData(data);
+    } else {
+      void saveData(data).catch((error) => {
+        console.error("Unable to persist ledger keys:", error?.message || error);
+      });
+    }
+  }
+  webpush.setVapidDetails(PUSH_SUBJECT, data.pushKeys.publicKey, data.pushKeys.privateKey);
+}
+
 async function initialize() {
+  if (SUPABASE_ENABLED) {
+    // Vercel can run several function instances concurrently. Always reload
+    // the shared ledger so a write made by another instance is never hidden
+    // behind this instance's in-memory snapshot.
+    data = await withTimeout(loadData(), 9000, "ledger load");
+    await ensurePushKeys();
+    return data;
+  }
   if (initialization) return initialization;
   initialization = (async () => {
-    try {
-      data = await withTimeout(loadData(), 9000, "ledger load");
-    } catch (error) {
-      console.error("Ledger load failed, starting empty:", error.message);
-      data = initialData();
-    }
-    if (!data.pushKeys?.publicKey || !data.pushKeys?.privateKey) {
-      const keys = webpush.generateVAPIDKeys();
-      data.pushKeys = { publicKey: keys.publicKey, privateKey: keys.privateKey };
-      void saveData(data).catch(() => {});
-    }
-    if (!Array.isArray(data.pushSubscriptions)) {
-      data.pushSubscriptions = [];
-      void saveData(data).catch(() => {});
-    }
-    webpush.setVapidDetails(PUSH_SUBJECT, data.pushKeys.publicKey, data.pushKeys.privateKey);
+    data = await withTimeout(loadData(), 9000, "ledger load");
+    await ensurePushKeys();
     return data;
   })();
   return initialization;
@@ -501,6 +519,7 @@ app.use((req, res, next) => {
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "same-origin");
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  res.setHeader("Cache-Control", "no-store");
   next();
 });
 
@@ -973,7 +992,14 @@ app.use((error, _req, res, _next) => {
 
 export function apiHandler(path) {
   return async (req, res) => {
-    if (path !== "/api/health") await initialize();
+    if (path !== "/api/health") {
+      try {
+        await initialize();
+      } catch (error) {
+        console.error("Ledger initialization failed:", error?.message || error);
+        return res.status(503).json({ error: "STORAGE_UNAVAILABLE" });
+      }
+    }
     const queryIndex = req.url ? req.url.indexOf("?") : -1;
     const query = queryIndex >= 0 ? req.url.slice(queryIndex) : "";
     const currentPath = queryIndex >= 0 ? req.url.slice(0, queryIndex) : req.url;
