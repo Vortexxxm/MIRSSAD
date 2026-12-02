@@ -22,7 +22,9 @@ export function LanguageToggle({
       title={lang === "ar" ? "Switch to English" : "التبديل إلى العربية"}
     >
       <Languages size={16} strokeWidth={1.8} />
-      <span className="language-toggle__label">{lang === "ar" ? "English" : "العربية"}</span>
+      <span className="language-toggle__label">
+        {compact ? (lang === "ar" ? "EN" : "ع") : lang === "ar" ? "English" : "العربية"}
+      </span>
     </button>
   );
 }

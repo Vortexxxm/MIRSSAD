@@ -7,6 +7,7 @@ import { LanguageToggle } from "./LanguageToggle";
 import { FAMILY_MEMBERS, type Language } from "../types";
 import { tr } from "../copy";
 import { monthLabel } from "../format";
+import { playSound } from "../lib/sound";
 
 interface AuthScreenProps {
   lang: Language;
@@ -28,6 +29,7 @@ export function AuthScreen({ lang, onLanguageChange, onLogin }: AuthScreenProps)
   function fail(message: string) {
     setError(message);
     setErrorTick((value) => value + 1);
+    playSound("error");
   }
 
   async function handleSubmit(event: FormEvent) {

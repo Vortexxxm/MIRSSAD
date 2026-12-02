@@ -14,6 +14,7 @@ import { Toast, type ToastData } from "./components/Toast";
 import { LogoMark } from "./components/Logo";
 import { tr } from "./copy";
 import { dateKey, monthKey, parseDateKey, sortTransactions } from "./format";
+import { isSoundEnabled, playSound, primeSound } from "./lib/sound";
 
 type Status = "booting" | "signedOut" | "signedIn";
 
@@ -78,6 +79,8 @@ export default function App() {
   const showToast = useCallback((message: string, tone: ToastData["tone"] = "success") => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     setToast({ id: Date.now(), message, tone });
+    if (tone === "success") playSound("success");
+    else if (tone === "error") playSound("error");
     toastTimer.current = window.setTimeout(() => setToast(null), 3600);
   }, []);
 
@@ -110,6 +113,33 @@ export default function App() {
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
     window.localStorage.setItem("mirssad_lang", lang);
   }, [lang]);
+
+  useEffect(() => {
+    let lastTap = 0;
+    function handlePointerDown(event: PointerEvent) {
+      if (!isSoundEnabled() || event.button !== 0) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const control = target.closest<HTMLElement>("button, a, [role='button'], .member-option");
+      if (!control) return;
+      if (control.closest("[data-sound='off']")) return;
+      if (control instanceof HTMLButtonElement && control.disabled) return;
+      if (control.getAttribute("aria-disabled") === "true") return;
+      const now = performance.now();
+      if (now - lastTap < 45) return;
+      lastTap = now;
+      playSound("tap");
+    }
+    document.addEventListener("pointerdown", handlePointerDown, { passive: true });
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Enter" || event.key === " ") primeSound();
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -298,6 +328,7 @@ export default function App() {
     setToast(null);
     setStatus("signedIn");
     setView("overview");
+    playSound("success");
   }
 
   async function handleLogout() {
@@ -335,6 +366,8 @@ export default function App() {
       if (errorValue instanceof ApiError && errorValue.status === 401) {
         endSession();
         showToast(tr("toastSession", lang), "error");
+      } else {
+        playSound("error");
       }
       throw errorValue;
     }
@@ -348,6 +381,7 @@ export default function App() {
       showToast(tr("fundGoalSaved", lang), "success");
     } catch (errorValue) {
       if (errorValue instanceof ApiError && errorValue.status === 401) endSession();
+      else playSound("error");
       throw errorValue;
     }
   }
@@ -376,6 +410,7 @@ export default function App() {
       showToast(tr(payload.kind === "contribution" ? "monthlySavedContribution" : "monthlySavedWithdrawal", lang), "success");
     } catch (errorValue) {
       if (errorValue instanceof ApiError && errorValue.status === 401) endSession();
+      else playSound("error");
       throw errorValue;
     }
   }
@@ -408,6 +443,11 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <div className="app-ambient" aria-hidden="true">
+        <span className="app-ambient__orb app-ambient__orb--gold" />
+        <span className="app-ambient__orb app-ambient__orb--sage" />
+        <span className="app-ambient__orb app-ambient__orb--clay" />
+      </div>
       <Sidebar
         member={member}
         lang={lang}

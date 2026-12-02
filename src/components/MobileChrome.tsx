@@ -5,6 +5,7 @@ import { Avatar } from "./Avatar";
 import { LogoMark } from "./Logo";
 import { LanguageToggle } from "./LanguageToggle";
 import { NotificationToggle } from "./NotificationToggle";
+import { SoundToggle } from "./SoundToggle";
 import { tr } from "../copy";
 
 export function MobileHeader({
@@ -69,6 +70,9 @@ export function MobileHeader({
             </div>
             <div className="mobile-account-sheet__notify">
               <NotificationToggle lang={lang} />
+            </div>
+            <div className="mobile-account-sheet__sound">
+              <SoundToggle lang={lang} />
             </div>
             <button type="button" className="button button--danger-soft" onClick={onLogout}>
               <LogOut size={17} />

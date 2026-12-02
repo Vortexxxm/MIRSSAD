@@ -4,6 +4,7 @@ import { BrandLockup } from "./Logo";
 import { Avatar } from "./Avatar";
 import { LanguageToggle } from "./LanguageToggle";
 import { NotificationToggle } from "./NotificationToggle";
+import { SoundToggle } from "./SoundToggle";
 import { copy, tr } from "../copy";
 
 export function Sidebar({
@@ -118,6 +119,7 @@ export function Sidebar({
 
       <div className="sidebar__bottom">
         <NotificationToggle lang={lang} compact />
+        <SoundToggle lang={lang} compact />
         <LanguageToggle lang={lang} onChange={onLanguageChange} compact />
         <div className="sidebar-profile">
           <Avatar member={member} size="md" />
